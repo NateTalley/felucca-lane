@@ -84,6 +84,10 @@ static __attribute__((noinline)) void midi_clock_pulse(uint32_t ms)
                         trk[i].arp_pos = midi_clock_scale_phase(trk[i].arp_pos, new_period, old_period, &midi_arp_grid[i]);
                     if (trk[i].arp_off)
                         trk[i].arp_off = midi_clock_scale(trk[i].arp_off, new_period, old_period);
+                    if (trk[i].arp_subn) {         /* (the LANE's ratchet / tuplet in flight) */
+                        trk[i].arp_sub = midi_clock_scale(trk[i].arp_sub, new_period, old_period);
+                        trk[i].arp_subi = midi_clock_scale(trk[i].arp_subi, new_period, old_period);
+                    }
                 }
                 if (clk_pos != CLK_START)          /* (the metronome's beat as the steps) */
                     clk_pos = midi_clock_scale_phase(clk_pos, new_beat / 4u, old_beat / 4u, &midi_click_grid);

@@ -51,7 +51,8 @@
 enum {                          /* per-track parameters */
     P_LEVEL,
     P_ATK, P_DEC, P_SUS, P_REL,
-    P_ED_FLT, P_ED_PIT, P_ED_SHP, P_ED_FX,     /* P_ED_FX: unused, kept for the formats / protocol */
+    P_ED_FLT, P_ED_PIT, P_ED_SHP, P_ED_FX,     /* P_ED_FX: the ARP's rhythm LANE (P_ALANE below); it was unused, kept
+                                                * for the formats / protocol: no format change */
     P_LRATE, P_LWAVE, P_LPHASE, P_LFADE,
     P_LD_PIT, P_LD_FLT, P_LD_SHP, P_LD_AMP,
     P_AMODE, P_ARATE, P_AOCT, P_AGATE,
@@ -82,6 +83,8 @@ enum {                          /* per-track parameters */
     P_E0, P_E1, P_E2, P_E3, P_E4, P_E5, P_E6, P_E7,
     P_COUNT
 };
+
+#define P_ALANE P_ED_FX          /* ARP 3 > LANE: the arp plays the rhythm of the track's steps (seq.c arp_lane_fire) */
 
 enum {                          /* global parameters */
     G_BPM, G_SWING, G_CLOCK, G_TUNE,
@@ -280,6 +283,15 @@ typedef struct track {
     uint8_t arp_walk;            /* WALK: the place in the note list it stands on */
     uint8_t arp_ch[3];           /* CHORD: the other notes sounding with arp_note, 0 = none */
     uint32_t arp_off;            /* q8 sample time of its note-off */
+    /* the rhythm LANE (P_ALANE, seq.c arp_lane_fire): the arp plays the rhythm of the track's steps */
+    uint32_t arp_sub, arp_subi;  /* samples to the next hit inside a ratcheted step / tuplet; between its hits */
+    uint8_t arp_ls;              /* the lane step playing (0xFF: none yet) */
+    uint8_t arp_subn;            /* hits of it still to come */
+    uint8_t arp_skip;            /* TIE steps a tuplet covers, still to pass */
+    uint8_t arp_adv;             /* its hits walk on through the notes (a tuplet); 0: the same note again (a ratchet) */
+    uint8_t arp_vel;             /* their velocity */
+    uint8_t arp_held;            /* the note is held into the TIE step(s) after it */
+    uint8_t arp_rn[4];           /* the notes of the step's first hit (a ratchet plays them again), 0 = none */
     /* sequencer */
     step_t step[NSTEP];
     uint32_t seq_pos;            /* q8 samples into the current step */
@@ -320,9 +332,9 @@ typedef struct track {
     uint8_t lfo_wrap;            /* the LFO's phase wrapped this block: its S&H is drawn after the parts (voice.c) */
     uint32_t esync_k[3];         /* ATK's step, DEC's and REL's coefficient (Q16) this block (voice.c esync_coef) */
     uint8_t spread_on;           /* SPREAD this block (fx.c mix_part, voice.c track_render) */
-    uint8_t rsv_sz[15];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH grew it by 14) */
+    uint8_t rsv_sz[13];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH grew it by 14) */
 #else
-    uint8_t rsv_sz[12];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH took 2 of it) */
+    uint8_t rsv_sz[10];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH took 2 of it) */
 #endif
     int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
     /* engine switch (voice.c engine_block): the old engine's voices fade out, then it switches */

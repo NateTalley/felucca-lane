@@ -195,6 +195,8 @@ static void arp_add(track_t *t, uint32_t note)
     if (t->nheld == 1u) {
         t->arp_pos = 0xFFFFFFF;                     /* fire on this block */
         t->arp_idx = 0xFFFFFFFFu;
+        t->arp_ls = 0xFFu;                          /* (the LANE: from its first step) */
+        t->arp_subn = t->arp_skip = t->arp_held = 0;
     }
 }
 
@@ -219,6 +221,12 @@ static void arp_remove(track_t *t, uint32_t note)
 static void rec_note(track_t *t, uint32_t note, uint32_t vel);
 static void rec_release(track_t *t, uint32_t note);
 static int rec_on(const track_t *t) { return ((song.rec >> trk_index(t)) & 1u) && song.playing && !chain.running; }
+/* the rhythm LANE (ARP 3 > LANE, P_ALANE; arp_lane_fire below): the arp plays the rhythm of the track's steps, which
+ * play nothing themselves then (seq_step) and are not recorded into (arp_rec_on: the lane is the pattern) */
+static int arp_lane(const track_t *t) { return t->p[P_ALANE] && t->p[P_AMODE]; }
+static int arp_rec_on(const track_t *t) { return rec_on(t) && !arp_lane(t); }
+/* the step whose parity SWING reads: the arp's step, the lane's with the LANE on */
+static uint32_t arp_odd(const track_t *t) { return (arp_lane(t) ? (uint32_t)t->arp_ls : t->arp_idx) & 1u; }
 
 #include "motion.c"
 
@@ -280,7 +288,7 @@ static __attribute__((noinline)) void arp_chord_off(track_t *t, int rec)   /* th
         }
 }
 
-static __attribute__((noinline)) void arp_chord(track_t *t, const uint32_t *list, uint32_t n)
+static __attribute__((noinline)) void arp_chord(track_t *t, const uint32_t *list, uint32_t n, uint32_t vel)
 {
     uint32_t i, nt, top = 0, o = t->arp_idx % (uint32_t)(t->p[P_AOCT] > 0 ? t->p[P_AOCT] : 1);
     if (n > 4u)
@@ -293,9 +301,9 @@ static __attribute__((noinline)) void arp_chord(track_t *t, const uint32_t *list
             t->arp_note = (uint8_t)nt;
         else
             t->arp_ch[i - 1u] = (uint8_t)nt;
-        if (rec_on(t))
-            rec_note(t, nt, 100);
-        trk_note_on(t, nt, 100);
+        if (arp_rec_on(t))
+            rec_note(t, nt, vel);
+        trk_note_on(t, nt, vel);
     }
 }
 
@@ -310,9 +318,9 @@ static void arp_silence(track_t *t)              /* the sounding arp note(s) end
 static void arp_off(track_t *t)                  /* the sounding arp note(s) end (a recorded one too) */
 {
     if (t->arp_ch[0] | t->arp_ch[1] | t->arp_ch[2])
-        arp_chord_off(t, rec_on(t));
+        arp_chord_off(t, arp_rec_on(t));
     trk_note_off(t, t->arp_note);
-    if (rec_on(t))
+    if (arp_rec_on(t))
         rec_release(t, t->arp_note);
     t->arp_note = 0;
 }
@@ -429,9 +437,128 @@ static uint32_t arp_list(const track_t *t, uint32_t *list, uint32_t *cnt)
 
 /* an arp step starts (period: its length): the next note of the list. Not inlined: once a step, kept out of the audio
  * ISR's loop over the tracks (tests/target_budget.py) */
+/* ---- the rhythm LANE (ARP 3 > LANE) ----
+ * With LANE on the arp keeps its clock (RATE, SWING) and its notes (MODE, OCT, ORD, the held chord), and each of its
+ * steps reads one step of the track's pattern (SEQ > STEP, LEN steps, from step 1 when the first key goes down):
+ *   NOTE   the next note of the arp (the step's own notes are not played: it only has to hold one); ACC: velocity 127;
+ *          CHANCE: the step's (conditions play always), then the arp's PROB
+ *   REST   (or an empty step) nothing; the arp's place in the notes stays, so the pattern of notes shifts against
+ *          a lane whose NOTE steps do not divide it
+ *   TIE    the note before sounds on through it (a NOTE of LEN 2..: held to the GATE of its last step)
+ *   RATCH  x2..x4 on a NOTE of one step: the same note that many times in the step;
+ *          on a NOTE with TIE steps after it (LEN 2..): a tuplet, that many notes of the arp spread evenly over the
+ *          steps: x3 over 2 steps is a triplet
+ * arp_lane_play: a hit. adv: the next note of the arp (arp_rn remembers what it played); else arp_rn's again */
+static __attribute__((noinline)) void arp_lane_play(track_t *t, uint32_t gate, uint32_t vel, uint32_t adv)
+{
+    uint32_t cnt, list[64], len, i;
+    if (t->arp_note)
+        arp_silence(t);
+    if (adv) {
+        memset(t->arp_rn, 0, sizeof t->arp_rn);
+        if (!(len = arp_list(t, list, &cnt)))
+            return;
+        t->arp_idx++;
+        if ((uint32_t)(rng() & 127u) > (uint32_t)t->p[P_APROB])
+            return;
+        if (t->p[P_AMODE] == AM_CHORD) {
+            arp_chord(t, list, cnt, vel);
+            t->arp_rn[0] = t->arp_note;
+            for (i = 0; i < 3u; i++)
+                t->arp_rn[i + 1u] = t->arp_ch[i];
+        } else {
+            t->arp_rn[0] = t->arp_note = (uint8_t)list[arp_pick(t, list, len)];
+            trk_note_on(t, t->arp_note, vel);
+        }
+    } else {
+        if (!t->arp_rn[0])
+            return;
+        t->arp_note = t->arp_rn[0];
+        trk_note_on(t, t->arp_note, vel);
+        for (i = 1; i < 4u; i++)
+            if (t->arp_rn[i]) {
+                t->arp_ch[i - 1u] = t->arp_rn[i];
+                trk_note_on(t, t->arp_rn[i], vel);
+            }
+    }
+    t->arp_off = gate ? gate : 1u;
+}
+
+/* the lane's next step starts (period: the arp's step, unswung) */
+static __attribute__((noinline)) void arp_lane_fire(track_t *t, uint32_t period)
+{
+    const step_t *st = seq_steps(t), *s;
+    uint32_t len = (uint32_t)clamp(t->p[P_SLEN], 1, NSTEP), gate = period * (uint32_t)t->p[P_AGATE] / 128u;
+    uint32_t ls, hits, span = 1, dur, vel, i;
+    int32_t sw = t->p[P_ASWING] * (int32_t)period / 250;
+    ls = (uint32_t)t->arp_ls + 1u;
+    if (ls >= len)
+        ls = 0;                                     /* (0xFF, no step yet: the first) */
+    t->arp_ls = (uint8_t)ls;
+    if (t->arp_skip) {                              /* a TIE step of a tuplet: its hits are on their way (arp_lane_sub) */
+        t->arp_skip--;
+        return;
+    }
+    t->arp_subn = 0;
+    s = &st[ls];
+    if (s->time == ST_TIE) {                        /* the note before sounds on, to this step's GATE or the next TIE */
+        if (t->arp_note && t->arp_held) {
+            t->arp_held = st[(ls + 1u) % len].time == ST_TIE;
+            t->arp_off = t->arp_held ? 2u * period : gate;
+        }
+        return;
+    }
+    if (t->arp_held && t->arp_note)                 /* (a held note whose TIE was edited away) */
+        arp_silence(t);
+    t->arp_held = 0;
+    if (s->time != ST_NOTE || (!s->n && !s->hit))   /* REST, an empty step */
+        return;
+    hits = step_chance(s);
+    if (hits < 100u && rng() % 100u >= hits) {
+        memset(t->arp_rn, 0, sizeof t->arp_rn);
+        return;
+    }
+    while (span < len && st[(ls + span) % len].time == ST_TIE)
+        span++;
+    vel = (s->flags & SF_ACCENT) ? 127u : 100u;
+    hits = step_ratchet(s);
+    if (hits == 1u) {
+        t->arp_held = span > 1u;
+        arp_lane_play(t, t->arp_held ? 2u * period : gate, vel, 1);
+        return;
+    }
+    for (dur = 0, i = 0; i < span; i++)             /* the time the hits share: the steps as swung */
+        dur += period + (uint32_t)(((ls + i) & 1u) ? sw : -sw);
+    t->arp_subi = dur / hits ? dur / hits : 1u;
+    t->arp_sub = t->arp_subi;
+    t->arp_subn = (uint8_t)(hits - 1u);
+    t->arp_skip = (uint8_t)(span - 1u);
+    t->arp_adv = span > 1u;
+    t->arp_vel = (uint8_t)vel;
+    arp_lane_play(t, t->arp_subi * (uint32_t)t->p[P_AGATE] / 128u, vel, 1);
+}
+
+/* n samples on inside a ratcheted step / a tuplet: its next hit when due */
+static __attribute__((noinline)) void arp_lane_sub(track_t *t, uint32_t n)
+{
+    uint32_t over;
+    if (t->arp_sub > n) {
+        t->arp_sub -= n;
+        return;
+    }
+    over = n - t->arp_sub;
+    t->arp_sub = t->arp_subi > over ? t->arp_subi - over : 1u;
+    t->arp_subn--;
+    arp_lane_play(t, t->arp_subi * (uint32_t)t->p[P_AGATE] / 128u, t->arp_vel, t->arp_adv);
+}
+
 static __attribute__((noinline)) void arp_fire(track_t *t, uint32_t period)
 {
     uint32_t cnt, list[64], len, j;
+    if (arp_lane(t)) {
+        arp_lane_fire(t, period);
+        return;
+    }
     if (!(len = arp_list(t, list, &cnt))) {        /* (every key silent now: QNT WHITE's black keys) */
         if (t->arp_note)
             arp_off(t);
@@ -444,11 +571,11 @@ static __attribute__((noinline)) void arp_fire(track_t *t, uint32_t period)
     if ((uint32_t)(rng() & 127u) <= (uint32_t)t->p[P_APROB]) {
         t->arp_off = period * (uint32_t)t->p[P_AGATE] / 128u;
         if (t->p[P_AMODE] == AM_CHORD) {            /* CHORD: the first 4 notes, an octave up each step */
-            arp_chord(t, list, cnt);
+            arp_chord(t, list, cnt, 100);
             return;
         }
         t->arp_note = (uint8_t)list[j];
-        if (rec_on(t))
+        if (arp_rec_on(t))
             rec_note(t, t->arp_note, 100);           /* recording: what the arp plays */
         trk_note_on(t, t->arp_note, 100);
     }
@@ -456,11 +583,11 @@ static __attribute__((noinline)) void arp_fire(track_t *t, uint32_t period)
 
 static __attribute__((noinline)) void arp_external_due(track_t *t, uint32_t period, int32_t sw)
 {
-    uint32_t duration = period + (uint32_t)((t->arp_idx & 1u) ? sw : -sw);
+    uint32_t duration = period + (uint32_t)(arp_odd(t) ? sw : -sw);
     while (t->arp_pos >= duration) {
         t->arp_pos -= duration;
         arp_fire(t, period);
-        duration = period + (uint32_t)((t->arp_idx & 1u) ? sw : -sw);
+        duration = period + (uint32_t)(arp_odd(t) ? sw : -sw);
     }
     if (t->arp_note) {
         if (t->arp_off <= t->arp_pos) arp_off(t);
@@ -481,12 +608,15 @@ static void arp_step(track_t *t, uint32_t n, uint32_t gate_n)
     if (!t->p[P_AMODE] || !t->nheld) {
         if (!t->nheld && t->arp_note)
             arp_off(t);
+        t->arp_subn = t->arp_skip = t->arp_held = 0;
         return;
     }
+    if (t->arp_subn)                                /* (the LANE: a ratchet's / tuplet's next hit) */
+        arp_lane_sub(t, n);
     period = div_samples((uint32_t)t->p[P_ARATE]);
     sw = t->p[P_ASWING] * (int32_t)period / 250;
     t->arp_pos += n;
-    if (t->arp_pos < period + (uint32_t)((t->arp_idx & 1u) ? sw : -sw) && t->arp_pos != 0xFFFFFFF + n)
+    if (t->arp_pos < period + (uint32_t)(arp_odd(t) ? sw : -sw) && t->arp_pos != 0xFFFFFFF + n)
         return;
     if (song.g[G_CLOCK] && t->arp_pos != 0xFFFFFFFu + n) {
         arp_external_due(t, period, sw);
@@ -1005,6 +1135,11 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
     const engine_t *e = ENGINES[eng_idx(t->eng_req)];
     uint32_t qseq = t->p[P_QUANT] >= QN_SEQ && !(e->keys && e->keys(t, 0) >= 0);
     int32_t qtrn = qseq && t->p[P_QUANT] == QN_SEQT ? t->p[P_TRANS] : 0;
+    if (arp_lane(t)) {                              /* the ARP's LANE: the steps are its rhythm, they play nothing */
+        t->rat_left = 0;
+        seq_release(t);
+        return;
+    }
     if (!(skip & SEQ_REP)) {
         t->rat_left = 0;
         if ((skip & SEQ_MISS) || (!(skip & SEQ_ROLLED) && seq_miss(t, s, idx))) {
