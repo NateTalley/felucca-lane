@@ -84,6 +84,9 @@ enum {                          /* per-track parameters */
     P_COUNT
 };
 
+#define ARP_ADV 1u
+#define ARP_ACC 2u
+#define ARP_HELD 4u
 #define P_ALANE P_ED_FX          /* ARP 3 > LANE: the arp plays the rhythm of the track's steps (seq.c arp_lane_fire) */
 
 enum {                          /* global parameters */
@@ -288,9 +291,9 @@ typedef struct track {
     uint8_t arp_ls;              /* the lane step playing (0xFF: none yet) */
     uint8_t arp_subn;            /* hits of it still to come */
     uint8_t arp_skip;            /* TIE steps a tuplet covers, still to pass */
-    uint8_t arp_adv;             /* its hits walk on through the notes (a tuplet); 0: the same note again (a ratchet) */
-    uint8_t arp_vel;             /* their velocity */
-    uint8_t arp_held;            /* the note is held into the TIE step(s) after it */
+    uint8_t arp_fl;              /* ARP_ADV: its hits walk on through the notes (a tuplet), else the same note again
+                                  * (a ratchet); ARP_ACC: they are accented; ARP_HELD: the note is held into the TIE
+                                  * step(s) after it. (16 bytes with the rest: track_t stays a multiple of 16) */
     uint8_t arp_rn[4];           /* the notes of the step's first hit (a ratchet plays them again), 0 = none */
     /* sequencer */
     step_t step[NSTEP];
@@ -332,9 +335,9 @@ typedef struct track {
     uint8_t lfo_wrap;            /* the LFO's phase wrapped this block: its S&H is drawn after the parts (voice.c) */
     uint32_t esync_k[3];         /* ATK's step, DEC's and REL's coefficient (Q16) this block (voice.c esync_coef) */
     uint8_t spread_on;           /* SPREAD this block (fx.c mix_part, voice.c track_render) */
-    uint8_t rsv_sz[13];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH grew it by 14) */
+    uint8_t rsv_sz[15];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH grew it by 14) */
 #else
-    uint8_t rsv_sz[10];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH took 2 of it) */
+    uint8_t rsv_sz[12];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH took 2 of it) */
 #endif
     int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
     /* engine switch (voice.c engine_block): the old engine's voices fade out, then it switches */

@@ -196,7 +196,7 @@ static void arp_add(track_t *t, uint32_t note)
         t->arp_pos = 0xFFFFFFF;                     /* fire on this block */
         t->arp_idx = 0xFFFFFFFFu;
         t->arp_ls = 0xFFu;                          /* (the LANE: from its first step) */
-        t->arp_subn = t->arp_skip = t->arp_held = 0;
+        t->arp_subn = t->arp_skip = t->arp_fl = 0;
     }
 }
 
@@ -502,15 +502,19 @@ static __attribute__((noinline)) void arp_lane_fire(track_t *t, uint32_t period)
     t->arp_subn = 0;
     s = &st[ls];
     if (s->time == ST_TIE) {                        /* the note before sounds on, to this step's GATE or the next TIE */
-        if (t->arp_note && t->arp_held) {
-            t->arp_held = st[(ls + 1u) % len].time == ST_TIE;
-            t->arp_off = t->arp_held ? 2u * period : gate;
+        if (t->arp_note && (t->arp_fl & ARP_HELD)) {
+            if (st[(ls + 1u) % len].time == ST_TIE)
+                t->arp_off = 2u * period;
+            else {
+                t->arp_fl &= (uint8_t)~ARP_HELD;
+                t->arp_off = gate;
+            }
         }
         return;
     }
-    if (t->arp_held && t->arp_note)                 /* (a held note whose TIE was edited away) */
+    if ((t->arp_fl & ARP_HELD) && t->arp_note)      /* (a held note whose TIE was edited away) */
         arp_silence(t);
-    t->arp_held = 0;
+    t->arp_fl = 0;
     if (s->time != ST_NOTE || (!s->n && !s->hit))   /* REST, an empty step */
         return;
     hits = step_chance(s);
@@ -523,8 +527,8 @@ static __attribute__((noinline)) void arp_lane_fire(track_t *t, uint32_t period)
     vel = (s->flags & SF_ACCENT) ? 127u : 100u;
     hits = step_ratchet(s);
     if (hits == 1u) {
-        t->arp_held = span > 1u;
-        arp_lane_play(t, t->arp_held ? 2u * period : gate, vel, 1);
+        t->arp_fl = span > 1u ? ARP_HELD : 0u;
+        arp_lane_play(t, span > 1u ? 2u * period : gate, vel, 1);
         return;
     }
     for (dur = 0, i = 0; i < span; i++)             /* the time the hits share: the steps as swung */
@@ -533,8 +537,7 @@ static __attribute__((noinline)) void arp_lane_fire(track_t *t, uint32_t period)
     t->arp_sub = t->arp_subi;
     t->arp_subn = (uint8_t)(hits - 1u);
     t->arp_skip = (uint8_t)(span - 1u);
-    t->arp_adv = span > 1u;
-    t->arp_vel = (uint8_t)vel;
+    t->arp_fl = (uint8_t)((span > 1u ? ARP_ADV : 0u) | (vel == 127u ? ARP_ACC : 0u));
     arp_lane_play(t, t->arp_subi * (uint32_t)t->p[P_AGATE] / 128u, vel, 1);
 }
 
@@ -549,7 +552,7 @@ static __attribute__((noinline)) void arp_lane_sub(track_t *t, uint32_t n)
     over = n - t->arp_sub;
     t->arp_sub = t->arp_subi > over ? t->arp_subi - over : 1u;
     t->arp_subn--;
-    arp_lane_play(t, t->arp_subi * (uint32_t)t->p[P_AGATE] / 128u, t->arp_vel, t->arp_adv);
+    arp_lane_play(t, t->arp_subi * (uint32_t)t->p[P_AGATE] / 128u, (t->arp_fl & ARP_ACC) ? 127u : 100u, t->arp_fl & ARP_ADV);
 }
 
 static __attribute__((noinline)) void arp_fire(track_t *t, uint32_t period)
@@ -608,7 +611,7 @@ static void arp_step(track_t *t, uint32_t n, uint32_t gate_n)
     if (!t->p[P_AMODE] || !t->nheld) {
         if (!t->nheld && t->arp_note)
             arp_off(t);
-        t->arp_subn = t->arp_skip = t->arp_held = 0;
+        t->arp_subn = t->arp_skip = t->arp_fl = 0;
         return;
     }
     if (t->arp_subn)                                /* (the LANE: a ratchet's / tuplet's next hit) */

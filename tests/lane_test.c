@@ -89,7 +89,7 @@ static int ratchets(void)
     pat(t, 0, ST_NOTE, 1u << SF_RATCH_SH); pat(t, 1, ST_NOTE, 0);   /* x2, N */
     chord_down();
     arp_step(t, TICK, TICK);
-    bad += check("RATCH x2 on one step: one more hit to come, the same note", t->arp_subn == 1u && !t->arp_adv && t->arp_note == 60);
+    bad += check("RATCH x2 on one step: one more hit to come, the same note", t->arp_subn == 1u && !(t->arp_fl & ARP_ADV) && t->arp_note == 60);
     n = run(t, per * 5u / 8u);
     bad += check("  its second hit: C again, no new note of the arp", !n && !t->arp_subn && t->arp_note == 60);
     run(t, per * 3u / 8u + 4u * TICK);
@@ -99,7 +99,7 @@ static int ratchets(void)
     pat(t, 0, ST_NOTE, 2u << SF_RATCH_SH); pat(t, 1, ST_TIE, 0); pat(t, 2, ST_NOTE, 0);   /* x3 over two steps, N */
     chord_down();
     arp_step(t, TICK, TICK);
-    bad += check("a triplet (x3, LEN 2): two more hits, walking on", t->arp_subn == 2u && t->arp_adv && t->arp_skip == 1u &&
+    bad += check("a triplet (x3, LEN 2): two more hits, walking on", t->arp_subn == 2u && (t->arp_fl & ARP_ADV) && t->arp_skip == 1u &&
                  t->arp_note == 60);
     n = run(t, per * 2u / 3u + TICK);
     bad += check("  a third of the two steps on: E", n == 1u && t->arp_note == 64);
